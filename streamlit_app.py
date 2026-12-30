@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -11,6 +12,10 @@ from pathlib import Path
 import streamlit as st
 from streamlit.elements.widgets.chat import ChatInputValue
 
+# Hosts such as Streamlit Community Cloud install requirements.txt but not this package.
+sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+
+from resume_agent.config import get_settings
 from resume_agent.errors import JobSourceError
 from resume_agent.parsers import extract_resume_text
 from resume_agent.streaming import StepwiseAgent
@@ -32,6 +37,19 @@ WELCOME = (
     "**Use sample resume** to try the demo."
 )
 
+DEMO_WELCOME = (
+    "Hi! I tailor resumes to job postings using a LangGraph agent — with "
+    "tool-calling research and guardrails so nothing gets invented.\n\n"
+    "Click **Use sample resume** to start. Watch the accuracy review: the first draft "
+    "contains two made-up claims, and the agent has to catch them."
+)
+
+DEMO_NOTICE = (
+    "**Demo mode.** The AI's answers are prepared in advance for a sample resume and job. "
+    "The evidence checks, truth checks, revision loop and file exports run for real. "
+    "[Get the code](https://github.com/gaolihao/Resume-Tailoring-Agent) to use it with your own resume."
+)
+
 PROMPT_NEED_RESUME = (
     "Please attach your resume file here, or click **Use sample resume** below."
 )
@@ -42,9 +60,17 @@ PROMPT_NEED_JOB = (
 )
 
 
+def _demo_mode() -> bool:
+    """Demo mode is on when requested, or when there is no API key to use."""
+    settings = get_settings()
+    if not settings.api_key:
+        settings.demo_mode = True
+    return settings.demo_mode
+
+
 def _init_session() -> None:
     defaults = {
-        "messages": [{"role": "assistant", "content": WELCOME}],
+        "messages": [{"role": "assistant", "content": DEMO_WELCOME if _demo_mode() else WELCOME}],
         "resume_path": None,
         "resume_label": None,
         "last_result": None,
@@ -105,7 +131,8 @@ def _set_resume(path: Path, label: str) -> None:
     st.session_state.resume_label = label
     _append(
         "assistant",
-        f"Got it — I've loaded **{label}**.\n\n{PROMPT_NEED_JOB}",
+        f"Got it — I've loaded **{label}**.\n\n"
+        + ("Now click **Use sample job** below." if _demo_mode() else PROMPT_NEED_JOB),
     )
 
 
@@ -244,7 +271,8 @@ def _render_output_actions(result: dict) -> None:
     if preview.button("Preview tailored resume", use_container_width=True):
         _preview_dialog(_preview_content(result, primary_path))
     restart.button("Start over", use_container_width=True, on_click=_start_over)
-    st.caption("To try another job with the same resume, paste its description below.")
+    if not _demo_mode():
+        st.caption("To try another job with the same resume, paste its description below.")
 
 
 def _append_step(content: str) -> None:
@@ -486,6 +514,8 @@ def main() -> None:
 
     st.title("Resume Tailoring Agent")
     st.caption("LangGraph · Gemini · tool-calling · guardrails")
+    if _demo_mode():
+        st.info(DEMO_NOTICE)
 
     for message in st.session_state.messages:
         with st.chat_message(message["role"]):
@@ -493,11 +523,13 @@ def main() -> None:
 
     _render_quick_actions()
 
-    prompt = st.chat_input(
-        _chat_placeholder(),
-        accept_file=True,
-        file_type=RESUME_TYPES,
-    )
+    prompt = None
+    if not _demo_mode():
+        prompt = st.chat_input(
+            _chat_placeholder(),
+            accept_file=True,
+            file_type=RESUME_TYPES,
+        )
     if prompt:
         _handle_chat_input(prompt)
         st.rerun()

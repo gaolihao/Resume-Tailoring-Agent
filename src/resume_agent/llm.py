@@ -1,11 +1,14 @@
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from resume_agent.config import get_settings
+from resume_agent.demo import DemoLLM
 
 
-def get_llm(temperature: float | None = None) -> ChatGoogleGenerativeAI:
+def get_llm(temperature: float | None = None) -> ChatGoogleGenerativeAI | DemoLLM:
     """Return a Gemini chat model (default: gemini-3.5-flash-lite)."""
     settings = get_settings()
+    if settings.demo_mode:
+        return DemoLLM()
     if not settings.api_key:
         raise RuntimeError(
             "GOOGLE_API_KEY (or GEMINI_API_KEY) is not set. "

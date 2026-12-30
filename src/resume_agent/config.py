@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.5-flash-lite"
     # minimal | low | medium | high — Flash-Lite defaults to minimal
     gemini_thinking_level: str = "minimal"
+    # Use prepared answers for the sample resume and job instead of Gemini
+    demo_mode: bool = False
 
     @property
     def api_key(self) -> str:

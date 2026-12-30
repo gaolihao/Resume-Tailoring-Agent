@@ -6,6 +6,7 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from resume_agent import nodes, research_agent
+from resume_agent.config import get_settings
 from resume_agent.models import (
     ExperienceEntry,
     GapAnalysis,
@@ -15,6 +16,16 @@ from resume_agent.models import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def settings(monkeypatch):
+    """A made-up key keeps tests out of demo mode and away from a developer's .env."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv("DEMO_MODE", "false")
+    get_settings.cache_clear()
+    yield get_settings()
+    get_settings.cache_clear()
 
 
 @pytest.fixture

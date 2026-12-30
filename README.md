@@ -25,6 +25,17 @@ export PDF, Word and plain text
 
 **Contact details are never rewritten:** the name and contact lines are copied straight from the original resume.
 
+## Demo mode
+
+Without an API key, the chat app runs a demo on a sample resume and job. Gemini's answers are prepared in advance and labelled that way; the evidence checks, truth checks, revision loop and exports run for real. The first draft contains two invented claims, so you can watch the truth checks catch them and send it back.
+
+```bash
+pip install -e .
+streamlit run streamlit_app.py
+```
+
+Set `DEMO_MODE=true` to force the demo even when a key is present, for example on a public site where you don't want API costs.
+
 ## Setup
 
 ```bash
@@ -140,6 +151,7 @@ The first graph node is a ReAct subgraph:
 | `GOOGLE_API_KEY` | Required (Gemini / Google AI Studio key) |
 | `GEMINI_API_KEY` | Optional alias for the same key |
 | `GEMINI_MODEL` | Default `gemini-3.5-flash-lite` |
+| `DEMO_MODE` | `true` runs the sample demo with prepared answers |
 | `GEMINI_THINKING_LEVEL` | `minimal` (default), `low`, `medium`, or `high` |
 
 ## Project layout
@@ -153,6 +165,7 @@ src/resume_agent/
   research_agent.py  # Tool-calling ReAct subgraph
   tools.py           # parse_resume, read_job_posting, evidence_check
   guardrails.py      # Deterministic truth checks and keyword coverage
+  demo.py            # Prepared answers for demo mode
   header.py          # Copies the name and contact lines
   nodes.py           # research → analyze → gap → tailor → review → export
   models.py          # structured LLM outputs
