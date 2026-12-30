@@ -2,18 +2,26 @@
 
 from __future__ import annotations
 
+import logging
+import shutil
 import tempfile
+import time
 from pathlib import Path
 
 import streamlit as st
 from streamlit.elements.widgets.chat import ChatInputValue
 
+from resume_agent.errors import JobSourceError
+from resume_agent.parsers import extract_resume_text
 from resume_agent.streaming import StepwiseAgent
+
+logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parent
 SAMPLE_RESUME = ROOT / "examples" / "sample_resume.txt"
 SAMPLE_JOB = ROOT / "examples" / "sample_job.txt"
-UPLOAD_DIR = Path(tempfile.gettempdir()) / "resume_agent_uploads"
+UPLOAD_ROOT = Path(tempfile.gettempdir()) / "resume_agent_uploads"
+UPLOAD_LIFETIME_SECONDS = 6 * 60 * 60
 
 RESUME_TYPES = ["pdf", "docx", "txt", "md"]
 
@@ -54,9 +62,36 @@ def _has_resume() -> bool:
     return bool(st.session_state.get("resume_path"))
 
 
+def _session_dir() -> Path:
+    """A private folder per visitor, so two people's resumes can never mix."""
+    existing = st.session_state.get("work_dir")
+    if existing and Path(existing).is_dir():
+        return Path(existing)
+    UPLOAD_ROOT.mkdir(parents=True, exist_ok=True)
+    _delete_old_uploads()
+    st.session_state.work_dir = tempfile.mkdtemp(dir=UPLOAD_ROOT)
+    return Path(st.session_state.work_dir)
+
+
+def _delete_old_uploads() -> None:
+    cutoff = time.time() - UPLOAD_LIFETIME_SECONDS
+    for folder in UPLOAD_ROOT.iterdir():
+        try:
+            if folder.is_dir() and folder.stat().st_mtime < cutoff:
+                shutil.rmtree(folder, ignore_errors=True)
+        except OSError:
+            continue
+
+
+def _start_over() -> None:
+    work_dir = st.session_state.get("work_dir")
+    if work_dir:
+        shutil.rmtree(work_dir, ignore_errors=True)
+    st.session_state.clear()
+
+
 def _save_upload(uploaded_file) -> Path:
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    dest = UPLOAD_DIR / uploaded_file.name
+    dest = _session_dir() / f"resume{Path(uploaded_file.name).suffix.lower()}"
     dest.write_bytes(uploaded_file.getbuffer())
     return dest
 
@@ -146,7 +181,14 @@ def _render_message(content: str) -> None:
 
 
 def _format_result_markdown(result: dict) -> str:
-    return "**All done.** Use the buttons below to preview or download your tailored resume (TXT)."
+    issues = result.get("unresolved_issues") or []
+    if issues:
+        listed = "\n".join(f"- {issue}" for issue in issues)
+        return (
+            "**Done, but check these first.** I couldn't confirm them from your original "
+            f"resume:\n\n{listed}"
+        )
+    return "**All done.** Preview or download your tailored resume below. Read it through before you send it."
 
 
 def _preview_content(result: dict, primary_path: Path) -> str:
@@ -161,11 +203,19 @@ def _preview_dialog(content: str) -> None:
     st.markdown(content)
 
 
-def _download_name(primary_path: Path) -> str:
-    if st.session_state.get("resume_label"):
-        stem = Path(st.session_state.resume_label).stem
-        return f"{stem}_tailored.txt"
-    return primary_path.with_suffix(".txt").name
+DOWNLOADS = {
+    "pdf": ("PDF", "application/pdf"),
+    "docx": (
+        "Word",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ),
+    "txt": ("Text", "text/plain"),
+}
+
+
+def _download_name(kind: str) -> str:
+    stem = Path(st.session_state.get("resume_label") or "resume").stem
+    return f"{stem}_tailored.{kind}"
 
 
 def _render_output_actions(result: dict) -> None:
@@ -174,22 +224,27 @@ def _render_output_actions(result: dict) -> None:
         return
 
     primary_path = Path(primary)
-    download_name = _download_name(primary_path)
-    file_data = primary_path.read_bytes()
+    files = result.get("output_files") or {}
 
     st.divider()
-    _, center, _ = st.columns([1, 2, 1])
-    with center:
-        st.download_button(
-            "Download tailored resume (TXT)",
-            data=file_data,
-            file_name=download_name,
-            mime="text/plain",
-            use_container_width=True,
-            type="primary",
-        )
-        if st.button("Preview tailored resume", use_container_width=True):
-            _preview_dialog(_preview_content(result, primary_path))
+    columns = st.columns(len(DOWNLOADS))
+    for column, (kind, (label, mime)) in zip(columns, DOWNLOADS.items(), strict=True):
+        path = Path(files.get(kind, ""))
+        if path.is_file():
+            column.download_button(
+                f"Download {label}",
+                data=path.read_bytes(),
+                file_name=_download_name(kind),
+                mime=mime,
+                use_container_width=True,
+                type="primary" if kind == "pdf" else "secondary",
+                key=f"download_{kind}",
+            )
+    preview, restart = st.columns(2)
+    if preview.button("Preview tailored resume", use_container_width=True):
+        _preview_dialog(_preview_content(result, primary_path))
+    restart.button("Start over", use_container_width=True, on_click=_start_over)
+    st.caption("To try another job with the same resume, paste its description below.")
 
 
 def _append_step(content: str) -> None:
@@ -228,6 +283,15 @@ def _handle_resume_file(uploaded_file) -> None:
         )
         return
     path = _save_upload(uploaded_file)
+    try:
+        extract_resume_text(path)
+    except Exception:
+        _append(
+            "assistant",
+            "I couldn't read any text in that file. It may be a scan or password-protected. "
+            "Please try another PDF, a Word (.docx) file, or a text file.",
+        )
+        return
     _set_resume(path, uploaded_file.name)
 
 
@@ -247,8 +311,21 @@ def _queue_job_run(
         _append("user", user_display)
     if show_job_preview:
         _append("assistant", _format_job_preview(job_text))
+    st.session_state.last_result = None
     st.session_state.pending_job = job_text.strip()
     st.session_state.job_run_phase = "preview"
+
+
+def _error_message(exc: Exception) -> str:
+    if isinstance(exc, JobSourceError):
+        return str(exc)
+    logger.exception("Agent run failed")
+    if "API_KEY is not set" in str(exc):
+        return "This app has no Gemini API key yet. Set `GOOGLE_API_KEY`, then try again."
+    return (
+        "Something went wrong while contacting the AI model. Please try again in a minute. "
+        "If you run this app yourself, check the log and that `GOOGLE_API_KEY` is valid."
+    )
 
 
 def _process_pending_job() -> None:
@@ -260,11 +337,10 @@ def _process_pending_job() -> None:
 
     if phase == "preview":
         st.session_state.job_run_phase = "running"
-        out_dir = UPLOAD_DIR / "output"
-        out_dir.mkdir(parents=True, exist_ok=True)
+        out_dir = _session_dir() / "output"
         st.session_state.agent_runner = StepwiseAgent(
             resume_path=st.session_state.resume_path,
-            job_path_or_text=job_text.strip(),
+            job_source=job_text.strip(),
             output_path=str(out_dir),
         )
         st.rerun()
@@ -308,9 +384,12 @@ def _process_pending_job() -> None:
         st.session_state.agent_runner = None
         st.session_state.agent_executing_step = False
         st.session_state.last_result = None
-        _append_step(
-            f"**Error:** {exc}\n\nCheck that `GOOGLE_API_KEY` is set and valid."
-        )
+        message = _error_message(exc)
+        last = st.session_state.messages[-1]["content"]
+        if _is_progress_message(last):
+            _replace_last_assistant(message)
+        else:
+            _append_step(message)
         st.rerun()
 
 

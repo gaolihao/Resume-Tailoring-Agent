@@ -58,7 +58,7 @@ def _normalize_heading(text: str) -> str:
     return re.sub(r"\s+", " ", text.strip().lower().rstrip(":"))
 
 
-def _detect_section(text: str) -> str | None:
+def detect_section(text: str) -> str | None:
     normalized = _normalize_heading(text)
     for section, aliases in SECTION_ALIASES.items():
         if normalized in aliases:
@@ -115,7 +115,7 @@ def _layout_from_text(raw: str, source_path: Path) -> ResumeLayout:
         if not stripped:
             continue
 
-        section = _detect_section(stripped)
+        section = detect_section(stripped)
         if section:
             current_section = section
             slots.append(
@@ -165,7 +165,7 @@ def _layout_from_docx(source_path: Path) -> ResumeLayout:
             continue
 
         style = paragraph.style.name if paragraph.style else None
-        section = _detect_section(text)
+        section = detect_section(text)
         if section:
             current_section = section
             slots.append(
@@ -419,13 +419,13 @@ def _write_pdf_preserved(
     output_path: Path,
 ) -> Path:
     try:
-        import fitz  # pymupdf
+        import pymupdf
     except ImportError as exc:
         raise RuntimeError(
             "PDF export requires pymupdf. Install with: pip install pymupdf"
         ) from exc
 
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page(width=612, height=792)
     margin = 54
     y = margin

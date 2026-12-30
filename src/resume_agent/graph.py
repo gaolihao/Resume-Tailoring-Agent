@@ -9,7 +9,7 @@ from resume_agent.nodes import (
     should_revise,
     tailor_resume,
 )
-from resume_agent.state import AgentState
+from resume_agent.state import AgentState, new_agent_state
 
 
 def build_graph():
@@ -50,18 +50,8 @@ def build_graph():
 
 def run_agent(
     resume_path: str,
-    job_path_or_text: str,
+    job_source: str,
     output_path: str = "output",
 ) -> AgentState:
-    app = build_graph()
-    return app.invoke(
-        {
-            "resume_path": resume_path,
-            "job_path_or_text": job_path_or_text,
-            "output_path": output_path,
-            "revision_count": 0,
-            "messages": [],
-            "tool_trace": [],
-            "evidence_notes": "",
-        }
-    )
+    """Tailor a resume. job_source is a posting URL or the posting text itself."""
+    return build_graph().invoke(new_agent_state(resume_path, job_source, output_path))

@@ -6,9 +6,9 @@ def extract_text_from_pdf(path: Path) -> str:
     errors: list[str] = []
 
     try:
-        import fitz  # pymupdf
+        import pymupdf
 
-        doc = fitz.open(str(path))
+        doc = pymupdf.open(str(path))
         try:
             pages = [page.get_text("text") for page in doc]
         finally:

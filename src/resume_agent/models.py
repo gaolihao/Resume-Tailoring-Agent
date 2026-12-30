@@ -80,9 +80,13 @@ class TailoredResume(BaseModel):
         description="Experience section mirroring the original role + bullet structure"
     )
     education: list[str] = Field(default_factory=list)
+    projects: list[str] = Field(
+        default_factory=list,
+        description="One line per project from the original resume",
+    )
     additional_sections: list[str] = Field(
         default_factory=list,
-        description="Certifications, projects, awards, etc.",
+        description="Certifications, awards, publications, etc. Not projects or contact details.",
     )
     changes_made: list[str] = Field(
         description="Bullet list of what changed and why"

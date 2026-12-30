@@ -25,7 +25,7 @@ def extract_resume_text(path: str | Path) -> str:
             )
         text = extract_text_from_docx(file_path)
     elif suffix in {".txt", ".md"}:
-        text = file_path.read_text(encoding="utf-8", errors="replace")
+        text = file_path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
     else:
         raise ValueError(
             f"Unsupported resume format '{suffix}'. "
@@ -38,9 +38,6 @@ def extract_resume_text(path: str | Path) -> str:
     return cleaned
 
 
-def load_job_text(path_or_text: str) -> str:
-    """Accept a job description file path or raw text."""
-    candidate = Path(path_or_text)
-    if candidate.exists() and candidate.is_file():
-        return candidate.read_text(encoding="utf-8").strip()
-    return path_or_text.strip()
+def load_job_file(path: Path) -> str:
+    """Read a job description file chosen on the command line."""
+    return path.read_text(encoding="utf-8", errors="replace").strip()

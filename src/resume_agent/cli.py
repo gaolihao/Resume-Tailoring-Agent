@@ -9,7 +9,9 @@ from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.table import Table
 
+from resume_agent.errors import JobSourceError
 from resume_agent.graph import run_agent
+from resume_agent.parsers import load_job_file
 
 app = typer.Typer(
     add_completion=False,
@@ -30,6 +32,8 @@ def tailor(
         None,
         "--job",
         "-j",
+        exists=True,
+        dir_okay=False,
         help="Path to a job description text file",
     ),
     job_url: Optional[str] = typer.Option(
@@ -46,7 +50,7 @@ def tailor(
         Path("output"),
         "--output",
         "-o",
-        help="Directory for tailored markdown/docx output",
+        help="Folder for the tailored TXT, DOCX and PDF files",
     ),
     show: bool = typer.Option(
         True,
@@ -62,25 +66,29 @@ def tailor(
         )
 
     if job is not None:
-        job_input = str(job)
+        job_input = load_job_file(job)
     elif job_url:
         job_input = job_url
     else:
         job_input = job_text or ""
 
     with console.status("[bold]Running resume agent (research tools + tailor)..."):
-        result = run_agent(
-            resume_path=str(resume),
-            job_path_or_text=job_input,
-            output_path=str(output),
-        )
+        try:
+            result = run_agent(
+                resume_path=str(resume),
+                job_source=job_input,
+                output_path=str(output),
+            )
+        except JobSourceError as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(1) from exc
 
     if show:
         _print_summary(result)
 
     console.print(
         Panel.fit(
-            f"Wrote tailored resume files to [bold]{result.get('output_path', output)}[/bold]",
+            "\n".join(result["output_files"].values()),
             title="Done",
             border_style="green",
         )
@@ -125,8 +133,17 @@ def _print_summary(result: dict) -> None:
         console.print(Panel(Markdown(changes), title="Changes made", border_style="magenta"))
 
     if review:
-        status = "Approved" if review.approved else "Needs revision notes applied"
-        console.print(f"Quality review: [bold]{status}[/bold]")
+        if review.approved:
+            console.print("Quality review: [bold green]no unsupported claims found[/bold green]")
+        else:
+            issues = "\n".join(f"- {issue}" for issue in result["unresolved_issues"])
+            console.print(Panel(issues, title="Check these before you use it", border_style="red"))
+
+    coverage = result.get("keyword_coverage")
+    if coverage:
+        console.print(
+            f"Posting keywords found: {coverage['before']} → {coverage['after']} of {coverage['total']}"
+        )
 
 
 def main() -> None:

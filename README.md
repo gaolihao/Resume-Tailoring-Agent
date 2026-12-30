@@ -4,24 +4,26 @@ LangGraph agent that rewrites your resume against a job posting so it screens be
 
 Includes a **real tool-calling research agent** (model ⇄ tools loop), a **Streamlit chat UI**, and **Render** deployment config.
 
-**Live demo:** [https://resume-tailoring-agent.onrender.com/](https://resume-tailoring-agent.onrender.com/)
-
 ## What it does
 
 ```
 research_inputs  (tool-calling ReAct agent)
-  tools: parse_resume | load_job_file | fetch_job_from_url | evidence_check
+  tools: parse_resume | read_job_posting | evidence_check
         ↓
 analyze job posting (skills, keywords, responsibilities)
         ↓
 gap analysis (matches, misses, positioning)
         ↓
-tailor resume  ⇄  quality review (max 2 revision loops)
-        ↓
-export plain-text resume (.txt)
+tailor resume  ⇄  quality review: LLM reviewer + deterministic truth checks
+        ↓         (max 2 revision loops)
+export PDF, Word and plain text
 ```
 
 **Truth rules baked in:** the agent may rephrase, reorder, and emphasize what’s already on your resume. It will not fabricate jobs, metrics, tools, or credentials. `evidence_check` is a deterministic overlap tool (not another LLM).
+
+**Truth checks that don't trust the LLM** (`guardrails.py`): after every draft, code compares it with the original resume and flags numbers, skills and employers that aren't there. A flagged draft goes back for revision even if the LLM reviewer approved it. Anything still unresolved is shown to the user instead of being hidden. The checks are word-based, so they can miss subtle exaggeration; always read the result.
+
+**Contact details are never rewritten:** the name and contact lines are copied straight from the original resume.
 
 ## Setup
 
@@ -53,7 +55,7 @@ Open http://localhost:8501
 1. Attach your resume in the chat (PDF, DOCX, or TXT), or click **Use sample resume**
 2. Paste the job description or a link to the posting, or click **Use sample job**
 3. Watch the agent work step by step: each step gets its own chat message, with animated dots while it runs and a short summary of what it found when it finishes (evidence checks, match score, changes made, review result)
-4. Click **Preview tailored resume** to read the result, or **Download tailored resume (TXT)** to save it
+4. Download the result as **PDF**, **Word** or **Text**, or click **Preview tailored resume** to read it with the list of changes
 
 ## CLI
 
@@ -74,11 +76,9 @@ Also:
 python -m resume_agent examples/sample_resume.txt --job examples/sample_job.txt
 ```
 
-Output: `resume_<role>.txt`, the tailored resume as plain text, whatever format you uploaded.
+Output: `resume_<role>.pdf`, `.docx` and `.txt` in the `output` folder.
 
 ## Deploy on Render
-
-**Live app:** [https://resume-tailoring-agent.onrender.com/](https://resume-tailoring-agent.onrender.com/)
 
 To deploy your own instance:
 
@@ -115,9 +115,14 @@ The first graph node is a ReAct subgraph:
 | Tool | Purpose |
 |------|---------|
 | `parse_resume` | Extract text from PDF/DOCX/TXT |
-| `load_job_file` | Read a local JD file |
-| `fetch_job_from_url` | Download + clean a job posting URL |
+| `read_job_posting` | Return the pasted posting, or download and clean the linked page |
 | `evidence_check` | Heuristic claim-vs-resume support check |
+
+### Security
+
+- Tools are built per run and bound to one resume and one posting. The model can't pass a file path or URL, so instructions hidden in a posting can't make it read other files.
+- Links to private or local addresses are refused, including after a redirect.
+- Each visitor gets a separate upload folder. Folders older than 6 hours are deleted when a new visitor uploads or runs a job.
 
 ## Supported resume formats
 
@@ -146,13 +151,25 @@ src/resume_agent/
   graph.py           # Outer StateGraph wiring
   streaming.py       # Step-by-step runner + per-step feedback for the chat UI
   research_agent.py  # Tool-calling ReAct subgraph
-  tools.py           # parse_resume, fetch_job_from_url, evidence_check, ...
+  tools.py           # parse_resume, read_job_posting, evidence_check
+  guardrails.py      # Deterministic truth checks and keyword coverage
+  header.py          # Copies the name and contact lines
   nodes.py           # research → analyze → gap → tailor → review → export
   models.py          # structured LLM outputs
   parsers/           # PDF / DOCX / text extraction
-  writers/           # Plain-text resume export
+  writers/           # PDF, Word and plain-text export
   cli.py             # Typer CLI
+tests/               # Run without an API key
 ```
+
+## Tests
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+A fake model stands in for Gemini, so the tests need no API key. They cover the full run, the chat UI, the truth checks and the link safety rules. GitHub Actions runs them on every push.
 
 ## Notes
 
@@ -160,9 +177,4 @@ src/resume_agent/
 - Always review the tailored file before submitting — especially numbers and titles.
 - Keyword stuffing is intentionally discouraged by the quality-review node.
 - On a public Render deploy, consider rate limits or a demo-only mode to control API cost.
-
-## TODO
-
-- [ ] Support PDF output download
-- [ ] Support Word (DOCX) output download
 

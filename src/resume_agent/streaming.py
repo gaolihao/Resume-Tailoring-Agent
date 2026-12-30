@@ -12,8 +12,8 @@ from resume_agent.nodes import (
     should_revise,
     tailor_resume,
 )
-from resume_agent.research_agent import stream_research_agent
-from resume_agent.state import AgentState
+from resume_agent.research_agent import run_research_agent
+from resume_agent.state import AgentState, new_agent_state
 
 
 def format_agent_event(event: dict[str, Any]) -> str | None:
@@ -109,9 +109,9 @@ def _format_review_feedback(review: QualityReview, *, revised: bool = False) -> 
     if review.approved:
         lines = ["- Draft looks accurate — no invented claims flagged."]
     else:
-        lines = ["- Found issues to fix before export:"]
-        lines.extend(f"  - {issue}" for issue in review.issues[:4])
-        if review.revision_notes:
+        intro = "- Found issues to fix:" if revised else "- **Check these before you use it:**"
+        lines = [intro, *(f"  - {issue}" for issue in review.issues[:6])]
+        if review.revision_notes and revised:
             lines.append(f"- Next pass: {review.revision_notes}")
 
     if revised:
@@ -120,28 +120,13 @@ def _format_review_feedback(review: QualityReview, *, revised: bool = False) -> 
 
 
 def _format_export_feedback(state: AgentState) -> str:
-    path = state.get("output_file_path") or ""
-    name = path.rsplit("/", 1)[-1].rsplit("\\", 1)[-1] if path else "tailored resume"
+    coverage = state["keyword_coverage"]
     return (
-        f"- Saved as **{name}** (.txt).\n"
-        "- Preview or download your file using the buttons below."
+        f"- Posting keywords found in your resume: **{coverage['before']} → "
+        f"{coverage['after']}** of {coverage['total']}\n"
+        "- Your name and contact details were copied over unchanged.\n"
+        "- Ready as PDF, Word and plain text."
     )
-
-
-def _new_agent_state(
-    resume_path: str,
-    job_path_or_text: str,
-    output_path: str,
-) -> AgentState:
-    return {
-        "resume_path": resume_path,
-        "job_path_or_text": job_path_or_text,
-        "output_path": output_path,
-        "revision_count": 0,
-        "messages": [],
-        "tool_trace": [],
-        "evidence_notes": "",
-    }
 
 
 class StepwiseAgent:
@@ -159,10 +144,10 @@ class StepwiseAgent:
     def __init__(
         self,
         resume_path: str,
-        job_path_or_text: str,
+        job_source: str,
         output_path: str = "output",
     ) -> None:
-        self.state = _new_agent_state(resume_path, job_path_or_text, output_path)
+        self.state = new_agent_state(resume_path, job_source, output_path)
         self._phase = 0
 
     def current_progress_label(self) -> str | None:
@@ -181,9 +166,9 @@ class StepwiseAgent:
 
         if self._phase == 1:
             self.state.update(
-                stream_research_agent(
+                run_research_agent(
                     resume_path=self.state["resume_path"],
-                    job_path_or_text=self.state["job_path_or_text"],
+                    job_source=self.state["job_source"],
                 )
             )
             self._phase = 2
@@ -247,11 +232,11 @@ class StepwiseAgent:
 
 def stream_agent(
     resume_path: str,
-    job_path_or_text: str,
+    job_source: str,
     output_path: str = "output",
 ) -> Iterator[dict[str, Any]]:
     """Yield simple status events, ending with event=complete and final state."""
-    runner = StepwiseAgent(resume_path, job_path_or_text, output_path)
+    runner = StepwiseAgent(resume_path, job_source, output_path)
     while True:
         message, done = runner.run_next()
         if message:

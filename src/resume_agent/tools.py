@@ -1,152 +1,188 @@
+"""Research tools.
+
+The tools are built per run and bound to the user's own resume and posting. The
+model chooses when to call them, but it cannot choose a file path or a URL, so a
+malicious job posting cannot make it read other files or reach other hosts.
+"""
+
 from __future__ import annotations
 
+import html
+import ipaddress
 import json
 import re
-from pathlib import Path
-from urllib.parse import urlparse
+import socket
+from functools import cached_property
+from urllib.parse import urljoin, urlparse
 
 import httpx
-from langchain_core.tools import tool
+from langchain_core.tools import BaseTool, tool
 
-from resume_agent.parsers import extract_resume_text, load_job_text
+from resume_agent.errors import JobSourceError
+from resume_agent.parsers import extract_resume_text
+from resume_agent.textmatch import match_terms, specific, stems
 
-_USER_AGENT = "resume-agent/0.1 (+https://github.com/local/resume-agent)"
-
-
-@tool
-def parse_resume(path: str) -> str:
-    """Parse a local resume file (.pdf, .docx, .txt, .md) and return plain text."""
-    return extract_resume_text(path)
-
-
-@tool
-def load_job_file(path: str) -> str:
-    """Load a local job-description text file and return its contents."""
-    file_path = Path(path)
-    if not file_path.exists() or not file_path.is_file():
-        return json.dumps({"error": f"Job file not found: {path}"})
-    return load_job_text(str(file_path))
+_USER_AGENT = "resume-tailoring-agent/0.2"
+_MAX_REDIRECTS = 5
+_MAX_DOWNLOAD_BYTES = 3_000_000
+_MAX_JOB_CHARS = 20_000
+_MIN_JOB_WORDS = 30
+_PASTE_HINT = "Paste the job description text instead."
 
 
-@tool
-def fetch_job_from_url(url: str) -> str:
-    """Fetch a job posting from an http(s) URL and return cleaned plain text."""
-    parsed = urlparse(url.strip())
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        return json.dumps({"error": f"Invalid URL: {url}"})
-
-    try:
-        response = httpx.get(
-            url,
-            follow_redirects=True,
-            timeout=20.0,
-            headers={"User-Agent": _USER_AGENT},
-        )
-        response.raise_for_status()
-    except httpx.HTTPError as exc:
-        return json.dumps({"error": f"Failed to fetch URL: {exc}"})
-
-    text = _html_to_text(response.text)
-    if not text:
-        return json.dumps({"error": "Fetched page had no extractable text"})
-    # Keep tool outputs bounded for the model context.
-    return text[:20000]
+def is_url(value: str) -> bool:
+    value = value.strip()
+    parsed = urlparse(value)
+    return (
+        len(value.split()) == 1
+        and parsed.scheme.lower() in {"http", "https"}
+        and bool(parsed.netloc)
+    )
 
 
-@tool
-def evidence_check(claim: str, resume_text: str) -> str:
-    """
-    Deterministically check whether a claim appears supported by resume text.
+class ResearchSources:
+    """The one resume and one job posting that a run is allowed to read."""
 
-    Uses token overlap heuristics (not another LLM). Returns a JSON string with
-    supported/partial/unsupported status and matched terms.
-    """
-    claim_tokens = _tokens(claim)
-    resume_tokens = set(_tokens(resume_text))
-    if not claim_tokens:
-        return json.dumps(
-            {
-                "claim": claim,
-                "status": "unsupported",
-                "matched_terms": [],
-                "coverage": 0.0,
-                "note": "Empty claim",
-            }
-        )
+    def __init__(self, resume_path: str, job_source: str) -> None:
+        self.resume_path = resume_path
+        self.job_source = job_source.strip()
+        self.job_is_url = is_url(self.job_source)
 
-    matched = [t for t in claim_tokens if t in resume_tokens]
-    coverage = len(matched) / len(claim_tokens)
+    @cached_property
+    def resume_text(self) -> str:
+        return extract_resume_text(self.resume_path)
 
+    @cached_property
+    def job_text(self) -> str:
+        if self.job_is_url:
+            return fetch_job_posting(self.job_source)
+        if len(self.job_source.split()) < _MIN_JOB_WORDS:
+            raise JobSourceError(
+                "That's too short to be a job description. Paste the full posting or a link to it."
+            )
+        return self.job_source[:_MAX_JOB_CHARS]
+
+
+def build_research_tools(sources: ResearchSources) -> list[BaseTool]:
+    @tool
+    def parse_resume() -> str:
+        """Read the candidate's resume and return it as plain text."""
+        return sources.resume_text
+
+    @tool
+    def read_job_posting() -> str:
+        """Read the job posting the candidate chose and return it as plain text."""
+        try:
+            return sources.job_text
+        except JobSourceError as exc:
+            return json.dumps({"error": str(exc)})
+
+    @tool
+    def evidence_check(claim: str) -> str:
+        """Check whether one skill or requirement is backed up by wording in the resume."""
+        return json.dumps(check_evidence(claim, sources.resume_text))
+
+    return [parse_resume, read_job_posting, evidence_check]
+
+
+def check_evidence(claim: str, resume_text: str) -> dict:
+    """Word-overlap check (not another LLM): supported, partial, or unsupported."""
+    matched, coverage = match_terms(specific(claim) or claim, stems(resume_text))
     if coverage >= 0.6:
         status = "supported"
     elif coverage >= 0.3:
         status = "partial"
     else:
         status = "unsupported"
-
-    return json.dumps(
-        {
-            "claim": claim,
-            "status": status,
-            "matched_terms": matched[:20],
-            "coverage": round(coverage, 3),
-            "note": (
-                "Heuristic overlap only — does not prove the candidate did the work, "
-                "only that related wording exists in the resume."
-            ),
-        }
-    )
-
-
-RESEARCH_TOOLS = [
-    parse_resume,
-    load_job_file,
-    fetch_job_from_url,
-    evidence_check,
-]
-
-
-def _tokens(text: str) -> list[str]:
-    stop = {
-        "a",
-        "an",
-        "the",
-        "and",
-        "or",
-        "to",
-        "of",
-        "in",
-        "on",
-        "for",
-        "with",
-        "by",
-        "is",
-        "are",
-        "be",
-        "as",
-        "at",
-        "from",
-        "that",
-        "this",
-        "it",
-        "your",
-        "you",
-        "our",
-        "we",
+    return {
+        "claim": claim,
+        "status": status,
+        "matched_terms": matched[:20],
+        "coverage": round(coverage, 3),
+        "note": "Word overlap only. It does not prove the candidate did the work.",
     }
-    raw = re.findall(r"[a-z0-9][a-z0-9+.#/-]*", text.lower())
-    return [t for t in raw if t not in stop and len(t) > 1]
 
 
-def _html_to_text(html: str) -> str:
-    # Lightweight cleanup without pulling in BeautifulSoup.
-    cleaned = re.sub(r"(?is)<script[^>]*>.*?</script>", " ", html)
-    cleaned = re.sub(r"(?is)<style[^>]*>.*?</style>", " ", cleaned)
-    cleaned = re.sub(r"(?is)<noscript[^>]*>.*?</noscript>", " ", cleaned)
-    cleaned = re.sub(r"(?s)<[^>]+>", " ", cleaned)
-    cleaned = re.sub(r"&nbsp;", " ", cleaned)
-    cleaned = re.sub(r"&amp;", "&", cleaned)
-    cleaned = re.sub(r"&lt;", "<", cleaned)
-    cleaned = re.sub(r"&gt;", ">", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned)
-    return cleaned.strip()
+def fetch_job_posting(url: str) -> str:
+    """Download a public job posting and return its text."""
+    try:
+        page = _download(url)
+    except httpx.HTTPStatusError as exc:
+        raise JobSourceError(
+            f"The job site refused the request (HTTP {exc.response.status_code}). {_PASTE_HINT}"
+        ) from exc
+    except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
+        raise JobSourceError(f"I couldn't open that link. {_PASTE_HINT}") from exc
+
+    text = job_text_from_html(page)
+    if len(text.split()) < _MIN_JOB_WORDS:
+        raise JobSourceError(
+            f"That page has no readable job description, often because it needs JavaScript "
+            f"or a login. {_PASTE_HINT}"
+        )
+    return text[:_MAX_JOB_CHARS]
+
+
+def _download(url: str) -> str:
+    with httpx.Client(timeout=20.0, headers={"User-Agent": _USER_AGENT}) as client:
+        for _ in range(_MAX_REDIRECTS + 1):
+            _require_public_host(url)
+            with client.stream("GET", url) as response:
+                if response.is_redirect:
+                    url = urljoin(url, response.headers["location"])
+                    continue
+                response.raise_for_status()
+                body = bytearray()
+                for chunk in response.iter_bytes():
+                    body.extend(chunk)
+                    if len(body) > _MAX_DOWNLOAD_BYTES:
+                        raise JobSourceError(f"That page is too large. {_PASTE_HINT}")
+                return body.decode(response.encoding or "utf-8", errors="replace")
+    raise JobSourceError(f"That link redirects too many times. {_PASTE_HINT}")
+
+
+def _require_public_host(url: str) -> None:
+    """Refuse links to this machine or a private network, including after a redirect."""
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise JobSourceError(f"That isn't a web link I can open. {_PASTE_HINT}")
+    addresses = {info[4][0] for info in socket.getaddrinfo(parsed.hostname, None)}
+    if not all(ipaddress.ip_address(a.split("%")[0]).is_global for a in addresses):
+        raise JobSourceError(f"That link points to a private address. {_PASTE_HINT}")
+
+
+def job_text_from_html(page: str) -> str:
+    """Prefer the page's structured JobPosting data, then fall back to visible text."""
+    return _structured_posting(page) or _visible_text(page)
+
+
+def _structured_posting(page: str) -> str:
+    blocks = re.findall(
+        r"(?is)<script[^>]*application/ld\+json[^>]*>(.*?)</script>", page
+    )
+    for block in blocks:
+        try:
+            data = json.loads(block, strict=False)
+        except json.JSONDecodeError:
+            continue
+        items = data if isinstance(data, list) else data.get("@graph", [data]) if isinstance(data, dict) else []
+        for item in items:
+            if not isinstance(item, dict) or "JobPosting" not in str(item.get("@type")):
+                continue
+            company = item.get("hiringOrganization")
+            company = company.get("name") if isinstance(company, dict) else company
+            description = _visible_text(html.unescape(str(item.get("description") or "")))
+            if description:
+                heading = [str(part) for part in (item.get("title"), company) if part]
+                return "\n".join([*heading, description])
+    return ""
+
+
+def _visible_text(page: str) -> str:
+    text = re.sub(r"(?is)<(script|style|noscript|template)\b[^>]*>.*?</\1>", " ", page)
+    text = re.sub(r"(?s)<!--.*?-->", " ", text)
+    text = re.sub(r"(?i)<li\b[^>]*>", "\n- ", text)
+    text = re.sub(r"(?i)<br\s*/?>|</?(p|div|h[1-6]|ul|ol|tr|section)\b[^>]*>", "\n", text)
+    text = html.unescape(re.sub(r"(?s)<[^>]+>", " ", text))
+    lines = (re.sub(r"\s+", " ", line).strip() for line in text.splitlines())
+    return "\n".join(line for line in lines if line and line != "-")
