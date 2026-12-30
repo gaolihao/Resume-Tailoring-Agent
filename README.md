@@ -27,6 +27,8 @@ export PDF, Word and plain text
 
 ## Demo mode
 
+**[Open the live demo](https://resume-tailoring-agent.streamlit.app/)** (free, no sign-in). If it is asleep, click the button to wake it.
+
 Without an API key, the chat app runs a demo on a sample resume and job. Gemini's answers are prepared in advance and labelled that way; the evidence checks, truth checks, revision loop and exports run for real. The first draft contains two invented claims, so you can watch the truth checks catch them and send it back.
 
 ```bash
