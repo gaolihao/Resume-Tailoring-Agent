@@ -193,3 +193,6 @@ A fake model stands in for Gemini, so the tests need no API key. They cover the 
 - Keyword stuffing is intentionally discouraged by the quality-review node.
 - On a public Render deploy, consider rate limits or a demo-only mode to control API cost.
 
+## Licence
+
+[MIT](LICENSE)
