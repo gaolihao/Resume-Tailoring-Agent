@@ -1,0 +1,127 @@
+/* A sheet of paper on a dark desk */
+[data-testid="stHeader"] { background: transparent; }
+
+[data-testid="stMainBlockContainer"] {
+  max-width: 1240px;
+  padding: 40px max(4vw, 18px) 64px;
+}
+
+.st-key-intro { margin-bottom: 20px; }
+
+.st-key-intro h1 {
+  max-width: 24ch;
+  padding: 0 0 12px;
+  font-size: clamp(2.1rem, 4.6vw, 3.3rem);
+  font-weight: 800;
+  line-height: 1.04;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+
+.st-key-intro p { max-width: 68ch; color: #c9dcdf; }
+
+.paper-label { margin: 0 0 10px; font-size: 0.92rem; color: #c9dcdf; }
+
+.paper {
+  padding: clamp(24px, 4vw, 48px);
+  border-radius: 3px;
+  background: #fff;
+  color: #1b2326;
+  box-shadow: 0 26px 50px -22px rgb(0 0 0 / 60%);
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+
+.paper h2 {
+  margin: 0;
+  padding: 0;
+  font-size: 1.8rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: inherit;
+}
+
+.paper h3 {
+  margin: 20px 0 8px;
+  padding: 0 0 4px;
+  border-bottom: 1px solid #1b2326;
+  font-size: 1rem;
+  font-weight: 700;
+  color: inherit;
+}
+
+.paper p { margin: 0 0 4px; }
+
+.paper .bullet { position: relative; padding-left: 16px; }
+.paper .bullet::before { content: "•"; position: absolute; left: 2px; }
+
+.paper mark {
+  padding: 1px 2px;
+  border-radius: 2px;
+  background: #ffdccd;
+  color: inherit;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.paper-empty {
+  display: grid;
+  place-content: center;
+  min-height: 420px;
+  text-align: center;
+}
+
+.paper-empty h2 { font-size: 1.3rem; }
+
+/* What the agent did, one step under another */
+[class*="st-key-step_"],
+[class*="st-key-progress_"] {
+  padding: 2px 0 14px 18px;
+  border-left: 2px solid #3a6b78;
+}
+
+[class*="st-key-progress_"] { border-left-color: #ff8f66; }
+
+[class*="st-key-caught_"] {
+  padding: 16px 18px;
+  border-radius: 6px;
+  background: #ff8f66;
+}
+
+[class*="st-key-caught_"] * { color: #2b0f05 !important; }
+
+[class*="st-key-user_"] {
+  padding: 12px 16px;
+  border-radius: 6px;
+  background: #164c5a;
+}
+
+[class*="st-key-step_"] li,
+[class*="st-key-caught_"] li { margin-block: 2px; }
+
+.st-key-posting {
+  padding: 18px 20px;
+  border-radius: 6px;
+  background: #164c5a;
+}
+
+.scores { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 12px 24px; }
+.scores strong {
+  display: block;
+  font-size: 2.3rem;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+}
+.scores span { color: #c9dcdf; }
+
+[data-testid="stBaseButton-primary"],
+[data-testid="stBaseButton-primary"] p { color: #2b0f05; font-weight: 700; }
+
+[data-testid="stBaseButton-primary"],
+[data-testid="stBaseButton-secondary"] { min-height: 46px; }
+
+/* On a phone, the button and results come before the long page */
+@media (max-width: 640px) {
+  [data-testid="stHorizontalBlock"]:has(.paper) { flex-direction: column-reverse; }
+}

@@ -10,8 +10,12 @@ toolbarMode = "viewer"
 gatherUsageStats = false
 
 [theme]
-base = "light"
-primaryColor = "#2563eb"
-backgroundColor = "#ffffff"
-secondaryBackgroundColor = "#f1f5f9"
-textColor = "#0f172a"
+base = "dark"
+primaryColor = "#ff8f66"
+backgroundColor = "#0d3b47"
+secondaryBackgroundColor = "#164c5a"
+textColor = "#f4f8f8"
+linkColor = "#ffb598"
+borderColor = "#3a6b78"
+baseRadius = "6px"
+font = "Figtree:https://fonts.googleapis.com/css2?family=Figtree:wght@400..800&display=swap, sans-serif"

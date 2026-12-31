@@ -18,10 +18,9 @@ def test_demo_catches_its_invented_claims_and_fixes_them(settings, resume_path, 
 def test_app_without_a_key_runs_the_labelled_demo(settings):
     settings.google_api_key = settings.gemini_api_key = ""
     app = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=30).run()
-    assert "Demo mode" in app.info[0].value
+    assert "answers were prepared in advance" in "\n".join(item.value for item in app.markdown)
     assert not app.chat_input  # visitors can't upload a resume to the demo
-    app.button(key="sample_resume").click().run()
-    app.button(key="sample_job").click().run()
+    app.button(key="run_demo").click().run()
     text = "\n".join(item.value for item in app.markdown)
     assert not app.exception
     assert "“Kubernetes” is not in the original resume" in text

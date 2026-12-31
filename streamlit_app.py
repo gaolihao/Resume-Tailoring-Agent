@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import html
 import logging
+import re
 import shutil
 import sys
 import tempfile
@@ -31,24 +33,20 @@ UPLOAD_LIFETIME_SECONDS = 6 * 60 * 60
 RESUME_TYPES = ["pdf", "docx", "txt", "md"]
 
 WELCOME = (
-    "Hi! I tailor resumes to job postings using a LangGraph agent — with "
-    "tool-calling research and guardrails so nothing gets invented.\n\n"
-    "First, attach your resume below (PDF, DOCX, or TXT), or click "
-    "**Use sample resume** to try the demo."
-)
-
-DEMO_WELCOME = (
-    "Hi! I tailor resumes to job postings using a LangGraph agent — with "
-    "tool-calling research and guardrails so nothing gets invented.\n\n"
-    "Click **Use sample resume** to start. Watch the accuracy review: the first draft "
-    "contains two made-up claims, and the agent has to catch them."
+    "Attach your resume below as a PDF, Word or text file, or click "
+    "**Use sample resume** to try it out."
 )
 
 DEMO_NOTICE = (
-    "**Demo mode.** The AI's answers are prepared in advance for a sample resume and job. "
-    "The evidence checks, truth checks, revision loop and file exports run for real. "
-    "[Get the code](https://github.com/gaolihao/Resume-Tailoring-Agent) to use it with your own resume."
+    "**Demo.** The AI's answers were prepared in advance for this sample. The evidence checks, "
+    "truth checks, revisions and file exports run for real. "
+    "[Get the code](https://github.com/gaolihao/Resume-Tailoring-Agent) to use your own resume."
 )
+
+# Prepared answers return at once, so pause long enough to read each step.
+DEMO_STEP_SECONDS = 0.8
+
+STYLE_FILE = ROOT / "assets" / "style.css"
 
 PROMPT_NEED_RESUME = (
     "Please attach your resume file here, or click **Use sample resume** below."
@@ -70,7 +68,7 @@ def _demo_mode() -> bool:
 
 def _init_session() -> None:
     defaults = {
-        "messages": [{"role": "assistant", "content": DEMO_WELCOME if _demo_mode() else WELCOME}],
+        "messages": [] if _demo_mode() else [{"role": "assistant", "content": WELCOME}],
         "resume_path": None,
         "resume_label": None,
         "last_result": None,
@@ -129,11 +127,8 @@ def _append(role: str, content: str) -> None:
 def _set_resume(path: Path, label: str) -> None:
     st.session_state.resume_path = str(path)
     st.session_state.resume_label = label
-    _append(
-        "assistant",
-        f"Got it — I've loaded **{label}**.\n\n"
-        + ("Now click **Use sample job** below." if _demo_mode() else PROMPT_NEED_JOB),
-    )
+    if not _demo_mode():
+        _append("assistant", f"I've loaded **{label}**.\n\n{PROMPT_NEED_JOB}")
 
 
 def _use_sample_resume() -> None:
@@ -154,6 +149,12 @@ def _submit_sample_job(user_display: str = "Use sample job") -> None:
     )
 
 
+def _start_demo() -> None:
+    _use_sample_resume()
+    st.session_state.pending_job = SAMPLE_JOB.read_text(encoding="utf-8")
+    st.session_state.job_run_phase = "preview"
+
+
 def _agent_busy() -> bool:
     return bool(
         st.session_state.get("pending_job") or st.session_state.get("agent_runner")
@@ -164,15 +165,13 @@ def _render_quick_actions() -> None:
     if _agent_busy():
         return
 
-    _, center, _ = st.columns([1, 2, 1])
-    with center:
-        if not _has_resume():
-            if st.button("Use sample resume", use_container_width=True, key="sample_resume"):
-                _submit_sample_resume()
-                st.rerun()
-        elif not st.session_state.get("last_result"):
-            if st.button("Use sample job", use_container_width=True, key="sample_job"):
-                _submit_sample_job()
+    if not _has_resume():
+        if st.button("Use sample resume", key="sample_resume"):
+            _submit_sample_resume()
+            st.rerun()
+    elif not st.session_state.get("last_result"):
+        if st.button("Use sample job", key="sample_job"):
+            _submit_sample_job()
 
 
 PROGRESS_MARKER = "<!--agent-progress-->"
@@ -200,11 +199,148 @@ def _is_progress_message(content: str) -> bool:
     return content.startswith(PROGRESS_MARKER)
 
 
-def _render_message(content: str) -> None:
+EVIDENCE_LINE = re.compile(r"\[(supported|unsupported)\] (.+?) \(matched: .*\)$", re.MULTILINE)
+
+
+MATCH_TAG = re.compile(r"- \[(strong match|partial match|missing|transferable)\] ")
+
+
+def _friendly_step(content: str) -> str:
+    """Show the bracketed tags in a step as labels."""
+    labels = {"supported": ":green-badge[Found]", "unsupported": ":orange-badge[Not found]"}
+    content = EVIDENCE_LINE.sub(lambda m: f"{labels[m[1]]} {m[2]}", content)
+    return MATCH_TAG.sub(lambda m: f"- :gray-badge[{m[1].capitalize()}] ", content)
+
+
+def _message_kind(message: dict) -> str:
+    content = message["content"]
+    if message["role"] == "user":
+        return "user"
     if _is_progress_message(content):
-        st.html(content[len(PROGRESS_MARKER) :].strip(), unsafe_allow_javascript=False)
+        return "progress"
+    if "Found issues to fix" in content or content.startswith("**Done, but check"):
+        return "caught"
+    return "step"
+
+
+def _render_message(index: int, message: dict) -> None:
+    # The key gives each kind of message its own CSS class.
+    content = message["content"]
+    with st.container(key=f"{_message_kind(message)}_{index}"):
+        if _is_progress_message(content):
+            st.html(content[len(PROGRESS_MARKER) :].strip(), unsafe_allow_javascript=False)
+        else:
+            st.markdown(_friendly_step(content))
+
+
+def _render_messages(*, finished: bool) -> None:
+    messages = list(enumerate(st.session_state.messages))
+    if not finished:
+        for index, message in messages:
+            _render_message(index, message)
+        return
+    # Once done, keep the outcome and any caught claims in view and fold the rest away.
+    shown = [m for m in messages[:-1] if _message_kind(m[1]) == "caught"] + messages[-1:]
+    for index, message in shown:
+        _render_message(index, message)
+    with st.expander("See every step"):
+        for index, message in messages:
+            if (index, message) not in shown:
+                _render_message(index, message)
+
+
+HEADING = re.compile(r"[A-Z][A-Z &/]{3,}")
+
+
+def _plain_resume_html(text: str) -> str:
+    """Lay out a plain-text resume as a printed page."""
+    parts = []
+    for i, line in enumerate(text.strip().splitlines()):
+        safe = html.escape(line.strip())
+        if not safe:
+            continue
+        if i == 0:
+            parts.append(f"<h2>{safe}</h2>")
+        elif HEADING.fullmatch(line.strip()):
+            parts.append(f"<h3>{safe.capitalize()}</h3>")
+        elif line.lstrip().startswith(("- ", "• ")):
+            parts.append(f'<p class="bullet">{safe[2:]}</p>')
+        else:
+            parts.append(f"<p>{safe}</p>")
+    return "".join(parts)
+
+
+def _tailored_resume_html(result: dict, original: str) -> str:
+    """The tailored resume as a page, with new or changed lines marked."""
+    text = Path(result["output_files"]["txt"]).read_text(encoding="utf-8", errors="replace")
+    page = _plain_resume_html(text)
+    before = {re.sub(r"\W+", "", html.escape(line)).lower() for line in original.splitlines()}
+
+    def mark(match: re.Match) -> str:
+        if re.sub(r"\W+", "", match[2]).lower() in before:
+            return match[0]
+        return f"{match[1]}<mark>{match[2]}</mark></p>"
+
+    return re.sub(r'(<p(?: class="bullet")?>)(.*?)</p>', mark, page)
+
+
+def _render_paper() -> None:
+    """The resume itself: the original while working, the tailored one when done."""
+    result = st.session_state.get("last_result")
+    path = st.session_state.get("resume_path") or (str(SAMPLE_RESUME) if _demo_mode() else None)
+    if not path:
+        st.html(
+            '<div class="paper paper-empty"><h2>Your resume will appear here</h2>'
+            "<p>PDF, Word and text files all work.</p></div>"
+        )
+        return
+
+    original = extract_resume_text(Path(path))
+    if result and Path((result.get("output_files") or {}).get("txt", "")).is_file():
+        label = "Tailored resume. New or reworded lines are marked."
+        page = _tailored_resume_html(result, original)
     else:
-        st.markdown(content)
+        label = "Sample resume" if path == str(SAMPLE_RESUME) else "Your resume"
+        page = _plain_resume_html(original)
+    st.html(f'<p class="paper-label">{label}</p><div class="paper">{page}</div>')
+
+
+def _render_demo_start() -> None:
+    job = SAMPLE_JOB.read_text(encoding="utf-8")
+    title = job.splitlines()[0].lstrip("# ")
+    with st.container(key="posting"):
+        st.markdown(f"**The job**\n\n{title}  \nNorthstar Labs, remote")
+        with st.expander("Read the job posting"):
+            st.markdown(re.sub(r"^#+ (.+)$", r"**\1**", job, flags=re.MULTILINE))
+    st.markdown(
+        "The first draft contains two made-up claims. "
+        "The agent has to catch both and fix them before you get the file."
+    )
+    if st.button(
+        "Tailor this resume", type="primary", key="run_demo", use_container_width=True
+    ):
+        _start_demo()
+        st.rerun()
+
+
+def _render_scores(result: dict) -> None:
+    coverage = result.get("keyword_coverage")
+    gaps = result.get("gap_analysis")
+    if not coverage or not gaps:
+        return
+    figures = [
+        (f"{coverage['before']} → {coverage['after']}", f"of {coverage['total']} job keywords"),
+        (f"{gaps.match_score}%", "match with the job"),
+    ]
+    caught = sum(
+        message["content"].count("\n  - ")
+        for message in st.session_state.messages
+        if "Found issues to fix" in message["content"]
+    )
+    if caught:
+        figures.insert(0, (str(caught), f"made-up claim{'s' if caught > 1 else ''} caught"))
+    cells = "".join(f"<div><strong>{value}</strong><span>{text}</span></div>" for value, text in figures)
+    st.html(f'<div class="scores">{cells}</div>')
 
 
 def _format_result_markdown(result: dict) -> str:
@@ -215,19 +351,7 @@ def _format_result_markdown(result: dict) -> str:
             "**Done, but check these first.** I couldn't confirm them from your original "
             f"resume:\n\n{listed}"
         )
-    return "**All done.** Preview or download your tailored resume below. Read it through before you send it."
-
-
-def _preview_content(result: dict, primary_path: Path) -> str:
-    markdown = result.get("tailored_markdown")
-    if markdown:
-        return markdown.strip()
-    return primary_path.read_text(encoding="utf-8", errors="replace").strip()
-
-
-@st.dialog("Tailored resume preview", width="large")
-def _preview_dialog(content: str) -> None:
-    st.markdown(content)
+    return "**All done.** Read your tailored resume through before you send it."
 
 
 DOWNLOADS = {
@@ -250,16 +374,14 @@ def _render_output_actions(result: dict) -> None:
     if not primary or not Path(primary).exists():
         return
 
-    primary_path = Path(primary)
     files = result.get("output_files") or {}
 
-    st.divider()
-    columns = st.columns(len(DOWNLOADS))
+    columns = st.columns([2, 1, 1])
     for column, (kind, (label, mime)) in zip(columns, DOWNLOADS.items(), strict=True):
         path = Path(files.get(kind, ""))
         if path.is_file():
             column.download_button(
-                f"Download {label}",
+                f"Download {label}" if kind == "pdf" else label,
                 data=path.read_bytes(),
                 file_name=_download_name(kind),
                 mime=mime,
@@ -267,19 +389,15 @@ def _render_output_actions(result: dict) -> None:
                 type="primary" if kind == "pdf" else "secondary",
                 key=f"download_{kind}",
             )
-    preview, restart = st.columns(2)
-    if preview.button("Preview tailored resume", use_container_width=True):
-        _preview_dialog(_preview_content(result, primary_path))
-    restart.button("Start over", use_container_width=True, on_click=_start_over)
+    st.button("Start over", on_click=_start_over, type="tertiary")
     if not _demo_mode():
         st.caption("To try another job with the same resume, paste its description below.")
 
 
 def _append_step(content: str) -> None:
-    """Append an assistant message and render it as its own chat bubble."""
+    """Append an assistant message and render it as its own step."""
     _append("assistant", content)
-    with st.chat_message("assistant"):
-        _render_message(content)
+    _render_message(len(st.session_state.messages) - 1, st.session_state.messages[-1])
 
 
 def _replace_last_assistant(content: str) -> None:
@@ -379,6 +497,8 @@ def _process_pending_job() -> None:
 
     try:
         if st.session_state.get("agent_executing_step"):
+            if _demo_mode():
+                time.sleep(DEMO_STEP_SECONDS)
             message, done = runner.run_next()
             if message:
                 _replace_last_assistant(message)
@@ -509,19 +629,44 @@ def _chat_placeholder() -> str:
 
 
 def main() -> None:
-    st.set_page_config(page_title="Resume Agent", page_icon="📄", layout="centered")
+    st.set_page_config(
+        page_title="Resume Tailoring Agent", page_icon=":material/description:", layout="wide"
+    )
+    st.html(f"<style>{STYLE_FILE.read_text(encoding='utf-8')}</style>")
     _init_session()
 
-    st.title("Resume Tailoring Agent")
-    st.caption("LangGraph · Gemini · tool-calling · guardrails")
-    if _demo_mode():
-        st.info(DEMO_NOTICE)
+    with st.container(key="intro"):
+        st.title("Tailor your resume without making things up", anchor=False)
+        st.markdown(
+            DEMO_NOTICE
+            if _demo_mode()
+            else "An AI agent rewrites your resume for one job, then checks every claim "
+            "against the original."
+        )
 
-    for message in st.session_state.messages:
-        with st.chat_message(message["role"]):
-            _render_message(message["content"])
+    paper, side = st.columns([1.15, 1], gap="large")
+    with paper:
+        _render_paper()
+    with side:
+        _render_side()
 
-    _render_quick_actions()
+
+def _render_side() -> None:
+    result = st.session_state.get("last_result")
+    # One replaceable slot, so nothing from the start view lingers beside the first steps.
+    top = st.empty()
+    if result:
+        with top.container():
+            _render_scores(result)
+            _render_output_actions(result)
+    elif _demo_mode() and not _agent_busy():
+        with top.container():
+            _render_demo_start()
+
+    _render_messages(finished=bool(result))
+
+    if not _demo_mode():
+        _render_quick_actions()
 
     prompt = None
     if not _demo_mode():
@@ -535,10 +680,6 @@ def main() -> None:
         st.rerun()
 
     _process_pending_job()
-
-    result = st.session_state.get("last_result")
-    if result:
-        _render_output_actions(result)
 
 
 if __name__ == "__main__":
